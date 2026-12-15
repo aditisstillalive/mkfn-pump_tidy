@@ -54,6 +54,12 @@ export interface Params {
   /** From this real reserve the coin is near graduation: only a collapse (2 x dropFromHigh) sells. */
   holdReal: number;
   buySlippageBps: number;
+  /**
+   * Drawdown halt: once equity (cash plus held tokens at the tape price, net of the sell fee) is this
+   * share below its peak, the rider stops for the rest of the run: it sells what it holds and opens
+   * and adds nothing more. The qualifier sleeve carries on (its buys are 0.012 SOL).
+   */
+  haltDrawdown: number;
   // ---- qualifier sleeve
   qualifyTarget: number;
   qualifySol: number;
@@ -80,6 +86,8 @@ interface Book {
 
 const LAMPORTS = 1e9;
 const MIN_COUNTED_BUY = 12_000_000n; // above the 0.01 SOL round-trip floor, with margin for rounding
+/** Curve fee plus the harness's per-side fee (95 + 30 bps), used to value held tokens. */
+const SELL_FEE = 0.0125;
 
 export function createBot(p: Params): Bot & { tape: Tape } {
   const tape = new Tape();
@@ -88,6 +96,8 @@ export function createBot(p: Params): Bot & { tape: Tape } {
   const ridden = new Set<Pubkey>();
   const touched = new Set<Pubkey>();
   const counted = new Set<Pubkey>();
+  let peakEquity = 0;
+  let halted = false;
 
   const lamports = (sol: number): bigint => BigInt(Math.floor(sol * LAMPORTS));
 
@@ -127,6 +137,16 @@ export function createBot(p: Params): Bot & { tape: Tape } {
       let free = state.freeCashLamports();
       const capital = Number(state.hello.capital.lamports) / LAMPORTS;
 
+      // ---- drawdown halt (one way: once tripped, the rider is done for the run)
+      let equity = Number(state.cash) / LAMPORTS;
+      for (const [mint, h] of state.positions) {
+        const c = tape.coins.get(mint);
+        if (c !== undefined) equity += ((Number(h.token_amount) * c.price) / LAMPORTS) * (1 - SELL_FEE);
+      }
+      for (const o of state.pending.values()) if (o.order.side === 'buy') equity += Number(o.order.quote_lamports) / LAMPORTS;
+      if (equity > peakEquity) peakEquity = equity;
+      if (p.rider && !halted && equity < peakEquity * (1 - p.haltDrawdown)) halted = true;
+
       // ---- manage what is held
       for (const [mint, h] of state.positions) {
         if (orders.length >= maxOrders) break;
@@ -137,7 +157,7 @@ export function createBot(p: Params): Bot & { tape: Tape } {
         const sellAll = (): void => {
           orders.push({ side: 'sell', mint, token_amount: h.token_amount, max_slippage_bps: 10_000 });
         };
-        if (b === undefined || b.sleeve === 'qualifier') {
+        if (b === undefined || b.sleeve === 'qualifier' || halted) {
           sellAll();
           continue;
         }
@@ -189,7 +209,7 @@ export function createBot(p: Params): Bot & { tape: Tape } {
         const capNow = state.maxBuyLamports(e.mint);
         let sleeve: Book['sleeve'] | null = null;
         let want = 0n;
-        if (p.rider && !ridden.has(e.mint) && riderGate(c, slot)) {
+        if (p.rider && !halted && !ridden.has(e.mint) && riderGate(c, slot)) {
           sleeve = 'rider';
           want = lamports(p.probeSol);
         } else if (counted.size < p.qualifyTarget && !touched.has(e.mint) && open >= 2 && qualifierGate(c)) {

@@ -7,11 +7,13 @@
 A pump.fun paper-trading bot for make.fun's "Pump.fun 6H Paper Trading Sprint" (house template
 pumpfun-replay, protocol agent-fun/replay/v2). The grader runs `node /bot/main.ts`.
 
-**In one line:** after measuring every strategy family I tried on 6-hour slices of the dev data
-*and* on a real past final window, nothing beat its cost of trading out of sample. So this entry
-ships the cheapest robust way to meet the guardrails: about **−0.013 SOL per 6-hour window**
-(worst −0.017), with a graduation-rider sleeve kept as a documented opt-in. Read the numbers
-below before expecting a prize: a net PnL at or below 0 is not prize-eligible.
+**In one line:** a cheap qualifier floor that meets the guardrails, plus a **bounded graduation
+rider** that is a deliberate shot at the top 10. Only a top-10 place pays, and the floor alone
+(about −0.013 SOL per 6 h window) cannot get there. Read the numbers below before expecting a prize.
+Held out, the rider made +0.9 and +3.8 SOL in the two windows that held an organic graduation. It
+lost 0.1–1.4 SOL in the six that did not. Its average is about zero; its median is a loss of about
+0.8 SOL. The size cap (1.5 SOL per coin) and a drawdown halt (equity 10% below its peak: sell
+out and stop) bound the loss.
 
 ## What the score is (the checklist this was built against)
 
@@ -29,25 +31,32 @@ number here is per 6-hour window.
 | file | role |
 |---|---|
 | `main.ts` | entrypoint and the shipped parameters |
-| `src/strategy.ts` | the decision engine: rider sleeve (opt-in) and qualifier sleeve |
+| `src/strategy.ts` | the decision engine: rider sleeve, qualifier sleeve, drawdown halt |
 | `src/tape.ts` | per-coin market tape: reserves, peak, distinct buyers, rolling net flow, creator exits, whale share |
 | `vendor/makefun-bot.ts` | the kit's SDK shim, unchanged |
 | `tools/backtest.ts` | runs the bot in-process against the kit harness's own `ReplayEngine` on 6 h slices |
 | `tools/sweep.ts` | seeded random parameter search (train / holdout / minimax modes) |
+| `tools/heldout.ts` | floor vs bounded riders, leave one window out (the shipped rider's selection) |
 | `research/*.ts` | the data studies quoted below |
 
-**Qualifier sleeve (shipped).** Until 22 coins hold a counted buy (2 spare above the bar of 20),
+**Qualifier sleeve.** Until 22 coins hold a counted buy (2 spare above the bar of 20),
 it buys 0.012 SOL on a coin whose curve is deep (10–60 SOL real reserve) and crowded (≥10
 distinct buyers), close to its peak, and sells on the next batch. Deep curves move least in the
 2-slot latency, so this was the lowest-variance variant measured. **Safety valve:** if 2.5 h into
 the window fewer than 22 coins are counted, any active coin with 1.5+ SOL qualifies. Stress-tested
 with the primary gate disabled, the valve alone still reached 22 coins in all 24 runs.
 
-**Rider sleeve (opt-in, `rider: true`).** A graduation rider: a probe on a coin whose curve
-reaches `entryMinReal` with a broad crowd; adds each time the real reserve climbs `addStepReal`
-SOL while buying stays net positive (each add up to the 1%-of-reserve size cap); exits on a
-reserve drop from its high, a hard stop or a stall; holds near graduation, because the
-completion close sells at the final reserves with the bot's own impact scaled out.
+**Rider sleeve (on).** A graduation rider. It probes 0.05 SOL on a coin whose curve is 25–40 SOL
+deep, with buying net positive and the price within 20% of its peak. It adds each time the real
+reserve climbs another 2 SOL while buying stays net positive. Each add is at most the 1%-of-reserve
+order cap, and the coin's total is at most 15% of capital (1.5 SOL). It exits when the reserve
+falls 30% from its high, on a 40% price stop, or on a stall. Near graduation (70 SOL) it holds,
+because the completion close sells at the final reserves with the bot's own impact scaled out.
+
+**Drawdown halt.** Each batch values the account at cash plus held tokens at the tape price, net
+of the sell fee. Once that equity is 10% below its peak, the rider sells everything it holds and
+opens nothing more for the rest of the run. The qualifier sleeve carries on, so the guardrail is
+still met.
 
 Determinism: no clock, no environment, no randomness; decisions are pure functions of the replayed events and fills.
 
@@ -78,15 +87,48 @@ Revisions (net PnL in SOL per 6 h window):
 | best dev-tuned rider (sweep, train h0–h18) | −1.06 | −0.75 | +1.70 | +6.79 | **−3.27** | fits dev's graduates, loses on the real final |
 | bounded small riders (12-config grid) | −2.6…+0.1 | −3.7…−0.8 | −2.5…−0.2 | −0.7…+1.8 | −1.2…+0.2 | at most 2 of 8 windows above +0.5 |
 | minimax search over all 8 windows | | | | | | converged to *rider off* |
-| **shipped: qualifier floor** | −0.013 | −0.015 | −0.013 | −0.012 | −0.016 | 22 coins and 0.1–0.2% drawdown in each; mean −0.013, worst −0.017 over 8 windows × 3 seeds |
+| qualifier floor (pass 1) | −0.013 | −0.015 | −0.013 | −0.012 | −0.016 | 22 coins and 0.1–0.2% drawdown in each; mean −0.013, worst −0.017 over 8 windows × 3 seeds |
+| **shipped: floor + bounded rider + halt (pass 2)** | −0.77 | −0.13 | +0.90 | +3.81 | −0.90 | chosen leave-one-window-out; see below |
 
 Context from that earlier competition's public final board: 1,148 qualifying entries, 154 positive,
 top-10 cutoff about +0.5 SOL. A −0.012 SOL entry would have placed about #208. Many dev-board leaders
 (+30 to +117 SOL here) fit dev's particular coins.
 
-Honest caveat: FIN was the holdout for the dev-tuned search, and the minimax search then trained on
-it too, so no untouched holdout remains. The floor has almost no free parameters, so that matters
-little for it. It would matter for any rider.
+### Floor vs rider, held out
+
+`tools/heldout.ts` runs the floor and 36 bounded riders on the five windows. The riders vary entry
+depth (25/35/45 SOL), per-coin cap (5/10/15% of capital), trailing exit (15/30%) and halt (10/20%).
+For each window it picks the rider with the best mean on the *other four* and scores it on that
+window. The same rider won all five folds, and that is the one shipped.
+
+| window | floor | rider, held out | |
+|---|---|---|---|
+| h0 | −0.013 | −0.767 | |
+| h6 | −0.015 | −0.131 | |
+| h12 | −0.013 | **+0.902** | organic graduate in window |
+| h18 | −0.012 | **+3.813** | organic graduate in window |
+| FIN (real past final) | −0.016 | −0.898 | |
+| mean | −0.014 | +0.584 | carried by h18 |
+
+On the offset windows, which no selection step scored: h3 −0.94, h9 −1.39, h15 −0.76 (floor about
+−0.013 each). Over all seven dev windows plus FIN, the rider is above +0.5 SOL in 2 of 8, with a
+mean of about −0.02 and a median of about −0.77 SOL. The worst window is −1.39 SOL, or −1.55 on one
+failed-tx seed. The harness drawdown is at most 0.16, against a guardrail of 0.5. Every window
+still counts at least 22 coins. Across all 36 riders × 5 windows, 6% of runs were above +0.5 and
+14% above 0. A tighter halt (10%) beat a looser one (20%) in every pair.
+
+**What this means for the final:** about 2 times in 8, the window holds a tradeable organic
+graduation and the rider can make +1 to +4 SOL. On the earlier sprint's final board, the top-10
+cutoff was +0.5 SOL. Otherwise it loses about 0.1–1.5 SOL and ranks far below the floor's spot
+(about #200 of 1,150 there). The trade is a small chance at a paid place against a likely
+mid-table finish. The floor's spot does not pay either.
+
+Honest caveats. FIN was the holdout for the dev-tuned search, and the minimax search then trained
+on it too, so no untouched holdout remains. The rider family's fixed settings (10+ buyers, a wide
+whale limit) were set after seeing that FIN's graduates had only 10 and 31 buyers, so the FIN
+column is optimistic for every rider. The leave-one-out numbers are honest about the parameter
+choice, but not about the choice of family. The offset windows overlap the others in time, so they
+are not independent either.
 
 ## Kit grader
 
@@ -108,8 +150,9 @@ The kit starter at the first commit: −0.0193 SOL, 5 fills, guardrails not met.
 
 ```sh
 K=<kit dir>; H=<harness-src.tar.gz unpacked, with zod@4 installed and "type": "module">
-node tools/backtest.ts $H $K <past-final-kit or -> ['{"rider":true}']
+node tools/backtest.ts $H $K <past-final-kit or -> ['{"rider":false}']
 node tools/sweep.ts $H $K <past-final-kit> 100 1
+node tools/heldout.ts $H $K <past-final-kit>          # floor vs riders, leave one window out
 node $K/cli/makefun.mjs grade-local --kit $K --bot . --driver docker --stress 10
 ```
 

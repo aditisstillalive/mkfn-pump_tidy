@@ -12,31 +12,37 @@ import { runBot } from './vendor/makefun-bot.ts';
 import { createBot, type Params } from './src/strategy.ts';
 
 /**
- * The shipped configuration: the qualifier sleeve alone (rider off). Every rider setting searched
- * lost more in its worst 6-hour window than this floor does, and dev-tuned riders lost on a real
- * past final window (README: method and numbers). The rider values below are its documented
- * opt-in setting, used only when `rider` is true.
+ * The shipped configuration: a bounded graduation rider on top of the qualifier floor. Only a
+ * top-10 place pays, and the floor (rider: false) cannot get there. The rider is the setting that
+ * tools/heldout.ts picks in every leave-one-window-out fold (README: floor vs rider). It pays in a
+ * window that holds an organic graduation and loses about 0.1 to 1.5 SOL in one that does not;
+ * maxCoinShare and the drawdown halt bound that loss.
  */
 export const PARAMS: Params = {
-  rider: false,
-  entryMinReal: 20,
-  entryMaxReal: 60,
-  minBuyers: 25,
+  rider: true,
+  // Entry: a curve 25 to 40 SOL deep, buying net positive, price within 20% of its peak.
+  entryMinReal: 25,
+  entryMaxReal: 40,
+  minBuyers: 10,
   flowSlots: 150,
   minFlow: 1,
   maxBelowPeak: 0.2,
-  maxWhaleShare: 0.4,
-  maxCreatorExit: 0.8,
-  probeSol: 0.1,
+  maxWhaleShare: 0.6,
+  maxCreatorExit: 1.01,
+  // Size: a 0.05 SOL probe, adds every 2 SOL of reserve, at most 15% of capital (1.5 SOL) per coin.
+  probeSol: 0.05,
   maxCoinShare: 0.15,
-  addStepReal: 3,
-  dropFromHigh: 0.15,
-  stopLoss: 0.3,
-  staleSlots: 3_000,
-  bankMult: 3,
+  addStepReal: 2,
+  // Exits: graduates draw down 20-65% on the way, so the trailing exit is wide (30% of the reserve).
+  dropFromHigh: 0.3,
+  stopLoss: 0.4,
+  staleSlots: 4_000,
+  bankMult: 100,
   bankShare: 0.3,
   holdReal: 70,
   buySlippageBps: 2_000,
+  // Equity 10% below its peak: the rider sells out and stops for the run (0.1 beat 0.2 in every pair).
+  haltDrawdown: 0.1,
   // 22 coins: two above the guardrail's 20, so a failed or rejected qualifier never costs the bar.
   qualifyTarget: 22,
   qualifySol: 0.012,
