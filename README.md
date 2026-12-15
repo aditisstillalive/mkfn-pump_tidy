@@ -132,7 +132,26 @@ are not independent either.
 
 ## Kit grader
 
-`node cli/makefun.mjs grade-local --kit . --bot <repo> --driver docker --stress 10` at commit 650627e:
+`node cli/makefun.mjs grade-local --kit . --bot <repo> --driver docker --stress 10`.
+
+Pass 2, floor + rider + halt, at commit 08a9143 (the dev window is 24 h):
+
+```
+status     finished; two executions, action logs identical; L1 regrade reproduced byte for byte
+net PnL    -0.765769420 SOL  (90% interval -1.4288 .. -0.2065 SOL)
+trading    63 fills over 22 coins, 27 round trips, max drawdown 0.0972, 0 rejected, 0 failed
+fees       0.0704 SOL curve + 0.0066 SOL tx
+guardrails met (22 coins hold a round trip of at least 0.01 SOL; drawdown ok)
+stress     10 block surrogates: median -0.72, p10 -1.55, p90 +1.02 SOL; 8 of 10 lost (two won: +2.82, +1.02)
+eligible   ranked yes, prize no (below_hold_cash)
+```
+
+Why −0.77 on the 24 h dev window: the rider lost its 10% halt budget in the first hours (the same
+loss as the h0 window), so it was already stopped when dev's two organic graduations came (h12,
+h18). The final is one 6 h window with one halt budget; there the rider is live from the start,
+as in the per-window table. The stress copies (2 of 10 positive) agree with "about 2 in 8".
+
+Pass 1, the floor alone, at commit 650627e:
 
 ```
 status     finished; two executions, action logs identical; L1 regrade reproduced byte for byte
