@@ -9,8 +9,11 @@
 //   own impact scaled out. A spike banks part of the position.
 //
 //   Qualifier sleeve: the guardrail asks for a round trip of at least 0.01 SOL on 20 coins. Until
-//   qualifyTarget coins are counted, it buys qualifySol on young active coins and sells on the next
-//   batch: about 0.0006 SOL of fees each.
+//   qualifyTarget coins have a completed round trip (or one in flight), it buys qualifySol on active
+//   coins and sells on the next batch: about 0.0006 SOL of fees each. While it still needs coins,
+//   the rider leaves it one open slot and the cash for the rest.
+//
+//   Every order carries its own client_id: a failed or rejected buy is undone in the bot's books.
 //
 // createBot(params) returns a fresh bot (its state lives in the closure), so the same code runs under
 // the harness (main.ts) and in the in-process backtester (tools/backtest.ts).
@@ -84,6 +87,16 @@ interface Book {
   invested: number;
 }
 
+/** A buy in flight: what to undo if it fails or is rejected. */
+interface Intent {
+  kind: 'probe' | 'add' | 'qualifier';
+  mint: Pubkey;
+  /** SOL the decision booked into Book.invested. */
+  sol: number;
+  /** Book.lastAddReal before an add moved it. */
+  prevLastAddReal: number;
+}
+
 const LAMPORTS = 1e9;
 const MIN_COUNTED_BUY = 12_000_000n; // above the 0.01 SOL round-trip floor, with margin for rounding
 /** Curve fee plus the harness's per-side fee (95 + 30 bps), used to value held tokens. */
@@ -92,10 +105,16 @@ const SELL_FEE = 0.0125;
 export function createBot(p: Params): Bot & { tape: Tape } {
   const tape = new Tape();
   const books = new Map<Pubkey, Book>();
-  /** Coins ever bought by the rider (one ride per coin), and coins with a counted buy. */
+  /** Coins bought by the rider (one ride per coin), and by either sleeve. A failed buy undoes both. */
   const ridden = new Set<Pubkey>();
   const touched = new Set<Pubkey>();
+  /** Coins with a filled buy of at least MIN_COUNTED_BUY, and those with a round trip completed after it. */
+  const countedBuy = new Set<Pubkey>();
   const counted = new Set<Pubkey>();
+  /** Qualifier coins bought and not yet closed: on their way to `counted`. */
+  const qualifying = new Set<Pubkey>();
+  /** Buys sent, by client_id, so a failed or rejected one can be undone. */
+  const intents = new Map<string, Intent>();
   let peakEquity = 0;
   let halted = false;
 
@@ -124,7 +143,31 @@ export function createBot(p: Params): Bot & { tape: Tape } {
       tape.apply(batch.events);
       const slot = batch.slot;
       for (const f of batch.fills) {
-        if (f.status === 'filled' && f.side === 'buy' && BigInt(f.quote_lamports) >= MIN_COUNTED_BUY) counted.add(f.mint);
+        const it = intents.get(f.client_id);
+        intents.delete(f.client_id);
+        if (f.side === 'buy') {
+          if (f.status === 'filled') {
+            if (BigInt(f.quote_lamports) >= MIN_COUNTED_BUY) countedBuy.add(f.mint);
+          } else if (it !== undefined) {
+            // Failed or rejected: nothing was bought, so undo what the decision booked.
+            if (it.kind === 'add') {
+              const b = books.get(it.mint);
+              if (b !== undefined) {
+                b.invested -= it.sol;
+                b.lastAddReal = it.prevLastAddReal;
+              }
+            } else {
+              touched.delete(it.mint);
+              ridden.delete(it.mint);
+              qualifying.delete(it.mint);
+            }
+          }
+        } else if (f.status === 'filled') {
+          // A sell closed the coin (ours, or the harness's completion or flatten close): the round
+          // trip counts if a counted buy came first. A write-off sells nothing, so it does not count.
+          if (countedBuy.has(f.mint) && !f.client_id.startsWith('_writeoff')) counted.add(f.mint);
+          qualifying.delete(f.mint);
+        }
       }
       const busy = new Set<Pubkey>();
       for (const o of state.pending.values()) busy.add(o.order.mint);
@@ -143,20 +186,26 @@ export function createBot(p: Params): Bot & { tape: Tape } {
         const c = tape.coins.get(mint);
         if (c !== undefined) equity += ((Number(h.token_amount) * c.price) / LAMPORTS) * (1 - SELL_FEE);
       }
-      for (const o of state.pending.values()) if (o.order.side === 'buy') equity += Number(o.order.quote_lamports) / LAMPORTS;
       if (equity > peakEquity) peakEquity = equity;
       if (p.rider && !halted && equity < peakEquity * (1 - p.haltDrawdown)) halted = true;
 
-      // ---- manage what is held
+      // ---- what the guardrail still needs: cash and one open slot held back from the rider
+      const need = Math.max(0, p.qualifyTarget - counted.size - qualifying.size);
+      const reserve = BigInt(need) * (lamports(p.qualifySol) + tx);
+      const sell = (mint: Pubkey, amount: bigint): void => {
+        orders.push({ side: 'sell', client_id: state.clientId(), mint, token_amount: amount, max_slippage_bps: 10_000 });
+        free -= tx;
+      };
+
+      // ---- manage what is held, pass 1: every exit, so none waits behind an add at the order cap
+      const adds: { mint: Pubkey; c: CoinTape; b: Book }[] = [];
       for (const [mint, h] of state.positions) {
         if (orders.length >= maxOrders) break;
         if (busy.has(mint)) continue;
         const c = tape.coins.get(mint);
         const b = books.get(mint);
         if (c === undefined || c.complete) continue;
-        const sellAll = (): void => {
-          orders.push({ side: 'sell', mint, token_amount: h.token_amount, max_slippage_bps: 10_000 });
-        };
+        const sellAll = (): void => sell(mint, h.token_amount);
         if (b === undefined || b.sleeve === 'qualifier' || halted) {
           sellAll();
           continue;
@@ -178,25 +227,33 @@ export function createBot(p: Params): Bot & { tape: Tape } {
           b.banked = true;
           const part = (h.token_amount * BigInt(Math.round(p.bankShare * 1000))) / 1000n;
           if (part > 0n) {
-            orders.push({ side: 'sell', mint, token_amount: part, max_slippage_bps: 10_000 });
+            sell(mint, part);
             continue;
           }
         }
         // Pyramid: one more step of reserve, buying still net positive, room left in the coin.
         if (c.realSol >= b.lastAddReal + p.addStepReal && b.invested < p.maxCoinShare * capital) {
-          if (c.netFlow(slot, p.flowSlots, 4 * p.flowSlots) <= 0) continue;
-          const room = lamports(p.maxCoinShare * capital - b.invested);
-          const capNow = state.maxBuyLamports(mint);
-          const amount = room < capNow ? room : capNow;
-          if (amount < MIN_COUNTED_BUY || free < amount + tx) continue;
-          orders.push({ side: 'buy', mint, quote_lamports: amount, max_slippage_bps: p.buySlippageBps });
-          free -= amount + tx;
-          b.lastAddReal = c.realSol;
-          b.invested += Number(amount) / LAMPORTS;
+          if (c.netFlow(slot, p.flowSlots, 4 * p.flowSlots) > 0) adds.push({ mint, c, b });
         }
       }
 
-      // ---- open new positions: riders first, then qualifiers while the guardrail needs them
+      // ---- pass 2: adds, from the cash left after exits and the qualifier reserve
+      for (const { mint, c, b } of adds) {
+        if (orders.length >= maxOrders) break;
+        const room = lamports(p.maxCoinShare * capital - b.invested);
+        const capNow = state.maxBuyLamports(mint);
+        const amount = room < capNow ? room : capNow;
+        if (amount < MIN_COUNTED_BUY || free - reserve < amount + tx) continue;
+        const client_id = state.clientId();
+        orders.push({ side: 'buy', client_id, mint, quote_lamports: amount, max_slippage_bps: p.buySlippageBps });
+        intents.set(client_id, { kind: 'add', mint, sol: Number(amount) / LAMPORTS, prevLastAddReal: b.lastAddReal });
+        free -= amount + tx;
+        b.lastAddReal = c.realSol;
+        b.invested += Number(amount) / LAMPORTS;
+      }
+
+      // ---- open new positions: riders first, then qualifiers while the guardrail needs them.
+      // While it needs any, the rider leaves one open slot and the reserve cash to the qualifier.
       let open = state.hello.caps.max_open_positions - state.committedPositionCount();
       const seen = new Set<Pubkey>();
       for (const e of batch.events) {
@@ -209,21 +266,26 @@ export function createBot(p: Params): Bot & { tape: Tape } {
         const capNow = state.maxBuyLamports(e.mint);
         let sleeve: Book['sleeve'] | null = null;
         let want = 0n;
-        if (p.rider && !halted && !ridden.has(e.mint) && riderGate(c, slot)) {
+        const stillNeeded = p.qualifyTarget - counted.size - qualifying.size;
+        if (p.rider && !halted && !ridden.has(e.mint) && (stillNeeded <= 0 || open >= 2) && riderGate(c, slot)) {
           sleeve = 'rider';
           want = lamports(p.probeSol);
-        } else if (counted.size < p.qualifyTarget && !touched.has(e.mint) && open >= 2 && qualifierGate(c)) {
+        } else if (stillNeeded > 0 && !touched.has(e.mint) && qualifierGate(c)) {
           sleeve = 'qualifier';
           want = lamports(p.qualifySol);
         }
         if (sleeve === null) continue;
         const amount = want < capNow ? want : capNow;
-        if (amount < MIN_COUNTED_BUY || free < amount + tx) continue;
-        orders.push({ side: 'buy', mint: e.mint, quote_lamports: amount, max_slippage_bps: p.buySlippageBps });
+        const held = sleeve === 'rider' && stillNeeded > 0 ? BigInt(stillNeeded) * (lamports(p.qualifySol) + tx) : 0n;
+        if (amount < MIN_COUNTED_BUY || free - held < amount + tx) continue;
+        const client_id = state.clientId();
+        orders.push({ side: 'buy', client_id, mint: e.mint, quote_lamports: amount, max_slippage_bps: p.buySlippageBps });
+        intents.set(client_id, { kind: sleeve === 'rider' ? 'probe' : 'qualifier', mint: e.mint, sol: Number(amount) / LAMPORTS, prevLastAddReal: 0 });
         free -= amount + tx;
         open--;
         touched.add(e.mint);
         if (sleeve === 'rider') ridden.add(e.mint);
+        else qualifying.add(e.mint);
         books.set(e.mint, {
           sleeve,
           entryPrice: c.price,
