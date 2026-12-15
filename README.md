@@ -10,10 +10,12 @@ pumpfun-replay, protocol agent-fun/replay/v2). The grader runs `node /bot/main.t
 **In one line:** a cheap qualifier floor that meets the guardrails, plus a **bounded graduation
 rider** that is a deliberate shot at the top 10. Only a top-10 place pays, and the floor alone
 (about −0.013 SOL per 6 h window) cannot get there. Read the numbers below before expecting a prize.
-Held out, the rider made +0.9 and +3.8 SOL in the two windows that held an organic graduation. It
-lost 0.1–1.4 SOL in the six that did not. Its average is about zero; its median is a loss of about
-0.8 SOL. The size cap (1.5 SOL per coin) and a drawdown halt (equity 10% below its peak: sell
-out and stop) bound the loss.
+The rider pays only in a window with a tradeable organic graduation: +0.7 and +4.0 SOL in the two
+dev windows that had one. It lost 0.1–1.7 SOL in the six that did not, so its average over the 8
+windows is −0.17 SOL and its median −0.87. Judged fully out of sample (leave one window out, the
+setting re-chosen each time), the average is −0.61 SOL. The size cap (1.5 SOL per coin) and a
+drawdown halt (equity 10% below its peak: sell out and stop) bound the loss. This is a deliberate
+low-odds shot at a paid place, not an expected profit.
 
 ## What the score is (the checklist this was built against)
 
@@ -39,7 +41,8 @@ number here is per 6-hour window.
 | `tools/heldout.ts` | floor vs bounded riders, leave one window out (the shipped rider's selection) |
 | `research/*.ts` | the data studies quoted below |
 
-**Qualifier sleeve.** Until 22 coins hold a counted buy (2 spare above the bar of 20),
+**Qualifier sleeve.** Until 22 coins have a completed round trip (a filled buy of at least 0.012
+SOL, then a filled sell; 2 spare above the bar of 20), counting those still in flight,
 it buys 0.012 SOL on a coin whose curve is deep (10–60 SOL real reserve) and crowded (≥10
 distinct buyers), close to its peak, and sells on the next batch. Deep curves move least in the
 2-slot latency, so this was the lowest-variance variant measured. **Safety valve:** if 2.5 h into
@@ -56,7 +59,14 @@ because the completion close sells at the final reserves with the bot's own impa
 **Drawdown halt.** Each batch values the account at cash plus held tokens at the tape price, net
 of the sell fee. Once that equity is 10% below its peak, the rider sells everything it holds and
 opens nothing more for the rest of the run. The qualifier sleeve carries on, so the guardrail is
-still met.
+still met. Equity counts cash as reported. The harness does not deduct pending buys from it, so
+they are not added on top.
+
+**Guardrail protection.** While the qualifier still needs coins, the rider leaves it one open
+position slot and the cash for the remaining qualifiers. Exits are issued before adds, so an exit
+never waits behind an add at the 16-orders-per-batch cap. Every order carries its own client_id.
+A failed or rejected buy is undone in the bot's books: an add's size and step, or a probe's
+one-ride-per-coin mark.
 
 Determinism: no clock, no environment, no randomness; decisions are pure functions of the replayed events and fills.
 
@@ -88,7 +98,8 @@ Revisions (net PnL in SOL per 6 h window):
 | bounded small riders (12-config grid) | −2.6…+0.1 | −3.7…−0.8 | −2.5…−0.2 | −0.7…+1.8 | −1.2…+0.2 | at most 2 of 8 windows above +0.5 |
 | minimax search over all 8 windows | | | | | | converged to *rider off* |
 | qualifier floor (pass 1) | −0.013 | −0.015 | −0.013 | −0.012 | −0.016 | 22 coins and 0.1–0.2% drawdown in each; mean −0.013, worst −0.017 over 8 windows × 3 seeds |
-| **shipped: floor + bounded rider + halt (pass 2)** | −0.77 | −0.13 | +0.90 | +3.81 | −0.90 | chosen leave-one-window-out; see below |
+| floor + bounded rider + halt (pass 2, 08a9143) | −0.77 | −0.13 | +0.90 | +3.81 | −0.90 | halt equity counted pending buys twice, so it tripped early |
+| **shipped: pass 2 + review fixes (c41d412)** | −0.81 | −0.13 | +0.67 | +3.95 | −1.03 | true-equity halt, failed buys undone, exits before adds, qualifier reserve; see below |
 
 Context from that earlier competition's public final board: 1,148 qualifying entries, 154 positive,
 top-10 cutoff about +0.5 SOL. A −0.012 SOL entry would have placed about #208. Many dev-board leaders
@@ -99,27 +110,34 @@ top-10 cutoff about +0.5 SOL. A −0.012 SOL entry would have placed about #208.
 `tools/heldout.ts` runs the floor and 36 bounded riders on the five windows. The riders vary entry
 depth (25/35/45 SOL), per-coin cap (5/10/15% of capital), trailing exit (15/30%) and halt (10/20%).
 For each window it picks the rider with the best mean on the *other four* and scores it on that
-window. The same rider won all five folds, and that is the one shipped.
+window. The shipped rider (E25, 15% cap, 30% trailing exit, 10% halt) won four of the five folds
+and has the best mean over all five. When h18 is held out, the fold picks E45 instead, which
+loses there.
 
-| window | floor | rider, held out | |
-|---|---|---|---|
-| h0 | −0.013 | −0.767 | |
-| h6 | −0.015 | −0.131 | |
-| h12 | −0.013 | **+0.902** | organic graduate in window |
-| h18 | −0.012 | **+3.813** | organic graduate in window |
-| FIN (real past final) | −0.016 | −0.898 | |
-| mean | −0.014 | +0.584 | carried by h18 |
+Numbers on the reviewed code (c41d412), with pass 2 before the review fixes (08a9143) for comparison:
 
-On the offset windows, which no selection step scored: h3 −0.94, h9 −1.39, h15 −0.76 (floor about
-−0.013 each). Over all seven dev windows plus FIN, the rider is above +0.5 SOL in 2 of 8, with a
-mean of about −0.02 and a median of about −0.77 SOL. The worst window is −1.39 SOL, or −1.55 on one
-failed-tx seed. The harness drawdown is at most 0.16, against a guardrail of 0.5. Every window
-still counts at least 22 coins. Across all 36 riders × 5 windows, 6% of runs were above +0.5 and
-14% above 0. A tighter halt (10%) beat a looser one (20%) in every pair.
+| window | floor | rider held out, 08a9143 | rider held out, c41d412 | |
+|---|---|---|---|---|
+| h0 | −0.013 | −0.767 | −0.812 | |
+| h6 | −0.015 | −0.131 | −0.131 | |
+| h12 | −0.013 | +0.902 | **+0.671** | organic graduate in window |
+| h18 | −0.012 | +3.813 | −1.724 (E45 picked) | organic graduate; the shipped rider makes +3.95 here, in sample |
+| FIN (real past final) | −0.016 | −0.898 | −1.028 | |
+| mean | −0.014 | +0.584 | **−0.605** | |
+
+The fixes made the old held-out mean look better than it was: the double-counted halt and the
+old numbers both flattered the rider. The −0.61 is the honest estimate of the whole selection
+procedure. The shipped setting itself, over all seven dev windows (h0–h18 every 3 h) plus FIN:
+−0.81, −0.94, −0.13, −1.39, +0.67, −1.67, +3.95, −1.03. That is 2 of 8 above +0.5, a mean of
+−0.17, a median of −0.87 and a worst of −1.67. The h3, h9 and h15 windows were never scored by any
+selection step. Three failed-tx seeds move each window by at most 0.11. The harness drawdown is at
+most 0.17, against a guardrail of 0.5. Every window counts at least 22 coins. Across all 36 riders
+× 5 windows, 6% of runs were above +0.5 and 12% above 0. A 10% halt matched or beat a 20% halt in
+15 of 18 pairs.
 
 **What this means for the final:** about 2 times in 8, the window holds a tradeable organic
 graduation and the rider can make +1 to +4 SOL. On the earlier sprint's final board, the top-10
-cutoff was +0.5 SOL. Otherwise it loses about 0.1–1.5 SOL and ranks far below the floor's spot
+cutoff was +0.5 SOL. Otherwise it loses about 0.1–1.7 SOL and ranks far below the floor's spot
 (about #200 of 1,150 there). The trade is a small chance at a paid place against a likely
 mid-table finish. The floor's spot does not pay either.
 
@@ -134,7 +152,21 @@ are not independent either.
 
 `node cli/makefun.mjs grade-local --kit . --bot <repo> --driver docker --stress 10`.
 
-Pass 2, floor + rider + halt, at commit 08a9143 (the dev window is 24 h):
+Shipped, pass 2 with the review fixes, at commit c41d412 (the dev window is 24 h):
+
+```
+status     finished; two executions, action logs identical; L1 regrade reproduced byte for byte
+net PnL    -0.796019732 SOL  (90% interval -1.4831 .. -0.2373 SOL)
+trading    68 fills over 22 coins, 28 round trips, max drawdown 0.1025, 0 rejected, 2 failed
+fees       0.0977 SOL curve + 0.0074 SOL tx; at 2x fees -0.6520 SOL
+guardrails met (22 coins hold a round trip of at least 0.01 SOL; drawdown ok)
+stress     10 block surrogates: median -0.99, p10 -1.07, p90 +1.44 SOL; 7 of 10 lost (won: +3.41, +1.44, +1.02)
+eligible   ranked yes, prize no (below_hold_cash)
+```
+
+Two orders failed (the 2% failed-tx draw); the guardrail still held.
+
+Pass 2 before the review fixes, at commit 08a9143:
 
 ```
 status     finished; two executions, action logs identical; L1 regrade reproduced byte for byte
@@ -146,7 +178,7 @@ stress     10 block surrogates: median -0.72, p10 -1.55, p90 +1.02 SOL; 8 of 10 
 eligible   ranked yes, prize no (below_hold_cash)
 ```
 
-Why −0.77 on the 24 h dev window: the rider lost its 10% halt budget in the first hours (the same
+Why about −0.8 on the 24 h dev window (both commits): the rider lost its 10% halt budget in the first hours (the same
 loss as the h0 window), so it was already stopped when dev's two organic graduations came (h12,
 h18). The final is one 6 h window with one halt budget; there the rider is live from the start,
 as in the per-window table. The stress copies (2 of 10 positive) agree with "about 2 in 8".
