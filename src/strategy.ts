@@ -19,6 +19,8 @@ import type { Batch, BotState, Bot, OrderInput, Pubkey } from '../vendor/makefun
 import { Tape, type CoinTape } from './tape.ts';
 
 export interface Params {
+  /** Run the rider sleeve at all (off: the qualifier sleeve alone, the guardrail floor). */
+  rider: boolean;
   // ---- rider entry gate
   entryMinReal: number;
   entryMaxReal: number;
@@ -55,6 +57,12 @@ export interface Params {
   // ---- qualifier sleeve
   qualifyTarget: number;
   qualifySol: number;
+  /** Qualifier coins: real SOL reserve in [qualifyMinReal, qualifyMaxReal], at least qualifyMinBuyers buyers. */
+  qualifyMinReal: number;
+  qualifyMaxReal: number;
+  qualifyMinBuyers: number;
+  /** Seconds into the run after which, short of the target, any active coin of 1.5+ SOL qualifies. */
+  qualifyWidenSec: number;
 }
 
 /** What the bot remembers about a coin it holds. */
@@ -93,7 +101,11 @@ export function createBot(p: Params): Bot & { tape: Tape } {
   }
 
   function qualifierGate(c: CoinTape): boolean {
-    return !c.complete && c.realSol >= 1.5 && c.realSol <= 15 && c.buyers.size >= 3 && c.price >= c.peak * 0.8;
+    if (c.complete || c.price < c.peak * 0.8) return false;
+    // Safety valve: a quiet window must not cost the guardrail, so late in the run the gate widens.
+    if (tape.elapsed() >= p.qualifyWidenSec) return c.realSol >= 1.5 && c.buyers.size >= 3;
+    if (c.realSol < p.qualifyMinReal || c.realSol > p.qualifyMaxReal) return false;
+    return c.buyers.size >= p.qualifyMinBuyers;
   }
 
   return {
@@ -177,7 +189,7 @@ export function createBot(p: Params): Bot & { tape: Tape } {
         const capNow = state.maxBuyLamports(e.mint);
         let sleeve: Book['sleeve'] | null = null;
         let want = 0n;
-        if (!ridden.has(e.mint) && riderGate(c, slot)) {
+        if (p.rider && !ridden.has(e.mint) && riderGate(c, slot)) {
           sleeve = 'rider';
           want = lamports(p.probeSol);
         } else if (counted.size < p.qualifyTarget && !touched.has(e.mint) && open >= 2 && qualifierGate(c)) {

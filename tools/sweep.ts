@@ -65,14 +65,22 @@ export function score(rs: WindowResult[]): number {
   return pnl.reduce((a, b) => a + b, 0) + 0.5 * Math.min(...pnl);
 }
 
+/** Minimax score: mean window PnL plus the worst window, guardrail misses costing 5 SOL. */
+export function minimax(rs: WindowResult[]): number {
+  const pnl = rs.map((r) => (r.counted >= 20 && r.drawdown <= 0.5 ? r.pnl : r.pnl - 5));
+  return pnl.reduce((a, b) => a + b, 0) / pnl.length + Math.min(...pnl);
+}
+
 if (process.argv[1] !== undefined && resolve(process.argv[1]) === import.meta.filename) {
   const [harnessDir, kit, finalKit, trialsArg, seedArg, spaceArg] = process.argv.slice(2);
   const h = await loadHarness(harnessDir);
   const events = loadEvents(kit);
   const six = slices(events, 6, 3, sampleOf(kit));
-  const train = six.filter((s) => ['h0', 'h6', 'h12', 'h18'].includes(s.name));
-  const test = [wholeKit(finalKit, 'FIN')];
-  const offset = six.filter((s) => ['h3', 'h9', 'h15'].includes(s.name));
+  // Mode "all" (the minimax pass): every window trains, FIN included, so no holdout is left.
+  const all = process.env.SWEEP_MODE === 'all';
+  const train = all ? [...six, wholeKit(finalKit, 'FIN')] : six.filter((s) => ['h0', 'h6', 'h12', 'h18'].includes(s.name));
+  const test = all ? [] : [wholeKit(finalKit, 'FIN')];
+  const offset = all ? [] : six.filter((s) => ['h3', 'h9', 'h15'].includes(s.name));
   const space = spaceArg ? JSON.parse(spaceArg) : SPACE;
   const r = rng(Number(seedArg ?? 1));
   const trials = Number(trialsArg ?? 50);
@@ -80,7 +88,7 @@ if (process.argv[1] !== undefined && resolve(process.argv[1]) === import.meta.fi
   for (let i = 0; i < trials; i++) {
     const p = i === 0 ? { ...PARAMS } : sample(r, space);
     const tr = train.map((s) => runSlice(h, s, p));
-    const s = score(tr);
+    const s = all ? minimax(tr) : score(tr);
     rows.push({ s, p, tr });
     if (i % 10 === 9) process.stderr.write(`${i + 1} `);
   }

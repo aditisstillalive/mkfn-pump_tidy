@@ -12,10 +12,13 @@ import { runBot } from './vendor/makefun-bot.ts';
 import { createBot, type Params } from './src/strategy.ts';
 
 /**
- * Rider + qualifier parameters. Starting point for the search (tools/sweep.ts), which picks on the
- * four dev windows and is checked once on a past final window (README: method and numbers).
+ * The shipped configuration: the qualifier sleeve alone (rider off). Every rider setting searched
+ * lost more in its worst 6-hour window than this floor does, and dev-tuned riders lost on a real
+ * past final window (README: method and numbers). The rider values below are its documented
+ * opt-in setting, used only when `rider` is true.
  */
 export const PARAMS: Params = {
+  rider: false,
   entryMinReal: 20,
   entryMaxReal: 60,
   minBuyers: 25,
@@ -37,6 +40,12 @@ export const PARAMS: Params = {
   // 22 coins: two above the guardrail's 20, so a failed or rejected qualifier never costs the bar.
   qualifyTarget: 22,
   qualifySol: 0.012,
+  // Deep, crowded curves: the price moves least between decision and fill (lowest-variance floor).
+  qualifyMinReal: 10,
+  qualifyMaxReal: 60,
+  qualifyMinBuyers: 10,
+  // Short of 22 coins 2.5 h into the 6 h window, any active coin of 1.5+ SOL qualifies.
+  qualifyWidenSec: 9_000,
 };
 
 // Speak the wire only when run as the entry (`node /bot/main.ts`); the backtester imports PARAMS.
