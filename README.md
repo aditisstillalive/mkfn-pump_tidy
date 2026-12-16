@@ -152,7 +152,7 @@ are not independent either.
 
 `node cli/makefun.mjs grade-local --kit . --bot <repo> --driver docker --stress 10`.
 
-Shipped, pass 2 with the review fixes, at commit c41d412 (the dev window is 24 h):
+Shipped, pass 2 with the review fixes, at commit c41d412; regraded at 2524083 (qualifier-sell fee reserve) with an identical result (the dev window is 24 h):
 
 ```
 status     finished; two executions, action logs identical; L1 regrade reproduced byte for byte
