@@ -191,7 +191,7 @@ export function createBot(p: Params): Bot & { tape: Tape } {
 
       // ---- what the guardrail still needs: cash and one open slot held back from the rider
       const need = Math.max(0, p.qualifyTarget - counted.size - qualifying.size);
-      const reserve = BigInt(need) * (lamports(p.qualifySol) + tx);
+      const reserve = BigInt(need) * (lamports(p.qualifySol) + tx) + BigInt(qualifying.size) * tx;
       const sell = (mint: Pubkey, amount: bigint): void => {
         orders.push({ side: 'sell', client_id: state.clientId(), mint, token_amount: amount, max_slippage_bps: 10_000 });
         free -= tx;
@@ -276,7 +276,7 @@ export function createBot(p: Params): Bot & { tape: Tape } {
         }
         if (sleeve === null) continue;
         const amount = want < capNow ? want : capNow;
-        const held = sleeve === 'rider' && stillNeeded > 0 ? BigInt(stillNeeded) * (lamports(p.qualifySol) + tx) : 0n;
+        const held = sleeve === 'rider' && stillNeeded > 0 ? BigInt(stillNeeded) * (lamports(p.qualifySol) + tx) + BigInt(qualifying.size) * tx : 0n;
         if (amount < MIN_COUNTED_BUY || free - held < amount + tx) continue;
         const client_id = state.clientId();
         orders.push({ side: 'buy', client_id, mint: e.mint, quote_lamports: amount, max_slippage_bps: p.buySlippageBps });

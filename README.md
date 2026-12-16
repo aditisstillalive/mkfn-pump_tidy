@@ -181,7 +181,7 @@ eligible   ranked yes, prize no (below_hold_cash)
 Why about −0.8 on the 24 h dev window (both commits): the rider lost its 10% halt budget in the first hours (the same
 loss as the h0 window), so it was already stopped when dev's two organic graduations came (h12,
 h18). The final is one 6 h window with one halt budget; there the rider is live from the start,
-as in the per-window table. The stress copies (2 of 10 positive) agree with "about 2 in 8".
+as in the per-window table. The stress copies (3 of 10 positive at c41d412, 2 of 10 at 08a9143) agree with "about 2 in 8".
 
 Pass 1, the floor alone, at commit 650627e:
 
